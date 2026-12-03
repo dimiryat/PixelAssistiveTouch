@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="status_enabled_bg">#334CAF50</color>
+    <color name="status_enabled_text">#81C784</color>
+    <color name="status_disabled_bg">#33EF5350</color>
+    <color name="status_disabled_text">#EF9A9A</color>
+</resources>

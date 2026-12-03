@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pixel 輔助觸控</string>
+    <string name="accessibility_service_summary">提供懸浮球，快速進入純黑待機或鎖定螢幕</string>
+    <string name="accessibility_service_description">顯示可自由拖曳的半透明懸浮球，點擊可快速開啟「純黑待機」（雙擊螢幕退出）或呼叫系統鎖定螢幕進入休眠。本服務不會讀取螢幕上的任何文字或內容。</string>
+
+    <string name="main_title">Pixel 輔助觸控</string>
+    <string name="main_subtitle">單一無障礙服務實作，免額外懸浮視窗權限，提供純黑防誤觸待機與一鍵休眠鎖屏。</string>
+    <string name="status_enabled">無障礙服務狀態：已啟用</string>
+    <string name="status_disabled">無障礙服務狀態：尚未啟用</string>
+
+    <string name="feature_black_title">純黑待機</string>
+    <string name="feature_black_desc">全螢幕純黑覆蓋（涵蓋狀態列與挖孔區），維持不休眠並攔截所有觸控，雙擊螢幕即可退出。</string>
+    <string name="feature_lock_title">進入休眠</string>
+    <string name="feature_lock_desc">透過系統無障礙全域指令鎖定並休眠螢幕，完整保留指紋與人臉辨識解鎖。</string>
+
+    <string name="btn_open_settings">前往無障礙設定</string>
+    <string name="main_hint">點擊上方按鈕後，請在系統無障礙清單中找到「Pixel 輔助觸控」並開啟服務。</string>
+    <string name="toast_settings_unavailable">無法開啟無障礙設定頁面</string>
+
+    <string name="cd_floating_ball">輔助觸控懸浮球</string>
+    <string name="action_black_standby">純黑待機</string>
+    <string name="action_lock_screen">進入休眠</string>
+    <string name="black_standby_exit_hint">雙擊螢幕退出純黑待機</string>
+</resources>

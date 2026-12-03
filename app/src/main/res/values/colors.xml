@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="status_enabled_bg">#1A2E7D32</color>
+    <color name="status_enabled_text">#2E7D32</color>
+    <color name="status_disabled_bg">#1AC62828</color>
+    <color name="status_disabled_text">#C62828</color>
+    <color name="menu_surface">#E61C1C1E</color>
+    <color name="menu_stroke">#2EFFFFFF</color>
+    <color name="menu_button_bg">#1FFFFFFF</color>
+    <color name="menu_button_ripple">#3DFFFFFF</color>
+    <color name="menu_text">#FFFFFFFF</color>
+    <color name="black_standby_hint">#66FFFFFF</color>
+</resources>
