@@ -9,6 +9,8 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -26,6 +28,8 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import kotlin.math.hypot
@@ -34,6 +38,7 @@ import kotlin.math.roundToInt
 class AssistiveTouchService : AccessibilityService() {
 
     private lateinit var windowManager: WindowManager
+    private lateinit var audioManager: AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var floatingBallView: View? = null
@@ -43,7 +48,9 @@ class AssistiveTouchService : AccessibilityService() {
     private var blackStandbyView: View? = null
 
     private var ballSizePx: Int = 0
+    private var edgeMarginPx: Int = 0
     private var touchSlop: Int = 0
+    private var lastNonZeroVolume: Int = 0
 
     private val dimBallRunnable = Runnable {
         floatingBallView?.animate()
@@ -69,7 +76,9 @@ class AssistiveTouchService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         ballSizePx = dpToPx(BALL_SIZE_DP)
+        edgeMarginPx = dpToPx(EDGE_MARGIN_DP)
         touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
         registerScreenOffReceiver()
@@ -86,7 +95,7 @@ class AssistiveTouchService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        clampFloatingBallToScreen()
+        snapFloatingBallToEdge()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -101,7 +110,7 @@ class AssistiveTouchService : AccessibilityService() {
     }
 
     // -------------------------------------------------------------------------
-    // 1. 半透明圓形懸浮球（可自由拖曳）
+    // 1. 半透明圓形懸浮球（強制貼齊螢幕四邊邊緣移動）
     // -------------------------------------------------------------------------
 
     @SuppressLint("ClickableViewAccessibility")
@@ -109,15 +118,14 @@ class AssistiveTouchService : AccessibilityService() {
         if (floatingBallView != null) return
 
         val ballView = LayoutInflater.from(this).inflate(R.layout.view_floating_ball, null)
-        val (screenWidth, screenHeight) = getScreenSize()
+        val safeBounds = getSafeEdgeBounds()
 
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val defaultX = (screenWidth - ballSizePx - dpToPx(16)).coerceAtLeast(0)
-        val defaultY = ((screenHeight - ballSizePx) / 2).coerceAtLeast(0)
+        val defaultX = safeBounds.right
+        val defaultY = (safeBounds.top + safeBounds.bottom) / 2
         val savedX = prefs.getInt(KEY_BALL_X, defaultX)
-            .coerceIn(0, (screenWidth - ballSizePx).coerceAtLeast(0))
         val savedY = prefs.getInt(KEY_BALL_Y, defaultY)
-            .coerceIn(0, (screenHeight - ballSizePx).coerceAtLeast(0))
+        val (edgeX, edgeY) = projectToScreenEdge(savedX, savedY, safeBounds)
 
         val params = WindowManager.LayoutParams(
             ballSizePx,
@@ -128,8 +136,8 @@ class AssistiveTouchService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = savedX
-            y = savedY
+            x = edgeX
+            y = edgeY
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
@@ -163,12 +171,15 @@ class AssistiveTouchService : AccessibilityService() {
                         isDragging = true
                     }
                     if (isDragging) {
-                        val (w, h) = getScreenSize()
-                        val maxX = (w - ballSizePx).coerceAtLeast(0)
-                        val maxY = (h - ballSizePx).coerceAtLeast(0)
-                        currentParams.x = (initialX + dx.roundToInt()).coerceIn(0, maxX)
-                        currentParams.y = (initialY + dy.roundToInt()).coerceIn(0, maxY)
-                        updateViewLayoutSafely(v, currentParams)
+                        // 即時將目標座標投影到最近的螢幕邊緣，強制泡泡僅沿畫面邊緣移動
+                        val targetX = initialX + dx.roundToInt()
+                        val targetY = initialY + dy.roundToInt()
+                        val (snappedX, snappedY) = projectToScreenEdge(targetX, targetY)
+                        if (currentParams.x != snappedX || currentParams.y != snappedY) {
+                            currentParams.x = snappedX
+                            currentParams.y = snappedY
+                            updateViewLayoutSafely(v, currentParams)
+                        }
                     }
                     true
                 }
@@ -200,14 +211,64 @@ class AssistiveTouchService : AccessibilityService() {
         scheduleIdleDim()
     }
 
-    private fun clampFloatingBallToScreen() {
+    /**
+     * 取得懸浮球左上角在螢幕上的安全邊緣矩形（避開狀態列、挖孔與底部導覽列）。
+     */
+    private fun getSafeEdgeBounds(): Rect {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = windowManager.currentWindowMetrics
+            val bounds = metrics.bounds
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            val minX = insets.left + edgeMarginPx
+            val maxX = (bounds.width() - insets.right - ballSizePx - edgeMarginPx).coerceAtLeast(minX)
+            val minY = insets.top + edgeMarginPx
+            val maxY = (bounds.height() - insets.bottom - ballSizePx - edgeMarginPx).coerceAtLeast(minY)
+            Rect(minX, minY, maxX, maxY)
+        } else {
+            val (screenWidth, screenHeight) = getScreenSize()
+            val statusBarHeight = getSystemDimenPx("status_bar_height", dpToPx(24))
+            val navBarHeight = getSystemDimenPx("navigation_bar_height", dpToPx(48))
+            val minX = edgeMarginPx
+            val maxX = (screenWidth - ballSizePx - edgeMarginPx).coerceAtLeast(minX)
+            val minY = statusBarHeight + edgeMarginPx
+            val maxY = (screenHeight - navBarHeight - ballSizePx - edgeMarginPx).coerceAtLeast(minY)
+            Rect(minX, minY, maxX, maxY)
+        }
+    }
+
+    /**
+     * 將任意 (targetX, targetY) 投影至安全邊緣矩形的四條邊之一（取距離最近的邊），
+     * 確保懸浮球任何時候都不會停留在螢幕中央。
+     */
+    private fun projectToScreenEdge(
+        targetX: Int,
+        targetY: Int,
+        bounds: Rect = getSafeEdgeBounds()
+    ): Pair<Int, Int> {
+        val cx = targetX.coerceIn(bounds.left, bounds.right)
+        val cy = targetY.coerceIn(bounds.top, bounds.bottom)
+
+        val distLeft = cx - bounds.left
+        val distRight = bounds.right - cx
+        val distTop = cy - bounds.top
+        val distBottom = bounds.bottom - cy
+
+        return when (minOf(distLeft, distRight, distTop, distBottom)) {
+            distLeft -> bounds.left to cy
+            distRight -> bounds.right to cy
+            distTop -> cx to bounds.top
+            else -> cx to bounds.bottom
+        }
+    }
+
+    private fun snapFloatingBallToEdge() {
         val view = floatingBallView ?: return
         val params = floatingBallParams ?: return
-        val (screenWidth, screenHeight) = getScreenSize()
-        val maxX = (screenWidth - ballSizePx).coerceAtLeast(0)
-        val maxY = (screenHeight - ballSizePx).coerceAtLeast(0)
-        params.x = params.x.coerceIn(0, maxX)
-        params.y = params.y.coerceIn(0, maxY)
+        val (snappedX, snappedY) = projectToScreenEdge(params.x, params.y)
+        params.x = snappedX
+        params.y = snappedY
         updateViewLayoutSafely(view, params)
     }
 
@@ -229,7 +290,7 @@ class AssistiveTouchService : AccessibilityService() {
     }
 
     // -------------------------------------------------------------------------
-    // 2. 展開懸浮選單（純黑待機 / 進入休眠）
+    // 2. 展開懸浮選單（純黑待機 / 進入休眠 / 媒體音量調整）
     // -------------------------------------------------------------------------
 
     private fun showFloatingMenu() {
@@ -238,12 +299,19 @@ class AssistiveTouchService : AccessibilityService() {
         cancelIdleDim()
         floatingBallView?.visibility = View.GONE
 
+        var syncVolumeUiCallback: (() -> Unit)? = null
+
         // 透明全螢幕遮罩容器：點擊選單外部或按返回鍵即可收合選單
         val scrim = object : FrameLayout(this) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
                     dismissFloatingMenu(restoreBall = true)
                     return true
+                }
+                if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                    event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                ) {
+                    mainHandler.post { syncVolumeUiCallback?.invoke() }
                 }
                 return super.dispatchKeyEvent(event)
             }
@@ -275,6 +343,82 @@ class AssistiveTouchService : AccessibilityService() {
             lockScreen()
         }
 
+        // 音量調整控制元件（媒體音量）
+        val btnVolumeMute = menuPanel.findViewById<ImageView>(R.id.btn_volume_mute)
+        val tvVolumePercent = menuPanel.findViewById<TextView>(R.id.tv_volume_percent)
+        val btnVolumeDown = menuPanel.findViewById<View>(R.id.btn_volume_down)
+        val btnVolumeUp = menuPanel.findViewById<View>(R.id.btn_volume_up)
+        val seekVolume = menuPanel.findViewById<SeekBar>(R.id.seek_volume)
+
+        fun syncVolumeUi() {
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+            if (current > 0) {
+                lastNonZeroVolume = current
+            }
+            seekVolume.max = max
+            seekVolume.progress = current
+            tvVolumePercent.text = getString(
+                R.string.volume_percent_format,
+                ((current * 100f) / max).roundToInt()
+            )
+            btnVolumeMute.setImageResource(
+                if (current == 0) R.drawable.ic_volume_off else R.drawable.ic_volume_up
+            )
+        }
+
+        syncVolumeUiCallback = ::syncVolumeUi
+        syncVolumeUi()
+
+        btnVolumeDown.setOnClickListener {
+            adjustMediaVolume(AudioManager.ADJUST_LOWER)
+            syncVolumeUi()
+        }
+
+        btnVolumeUp.setOnClickListener {
+            adjustMediaVolume(AudioManager.ADJUST_RAISE)
+            syncVolumeUi()
+        }
+
+        btnVolumeMute.setOnClickListener {
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (current > 0) {
+                lastNonZeroVolume = current
+                setMediaVolume(0, showSystemUi = true)
+            } else {
+                val restoreTarget = if (lastNonZeroVolume in 1..max) {
+                    lastNonZeroVolume
+                } else {
+                    (max / 3).coerceAtLeast(1)
+                }
+                setMediaVolume(restoreTarget, showSystemUi = true)
+            }
+            syncVolumeUi()
+        }
+
+        seekVolume.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                setMediaVolume(progress, showSystemUi = false)
+                val max = (seekBar?.max ?: 1).coerceAtLeast(1)
+                if (progress > 0) {
+                    lastNonZeroVolume = progress
+                }
+                tvVolumePercent.text = getString(
+                    R.string.volume_percent_format,
+                    ((progress * 100f) / max).roundToInt()
+                )
+                btnVolumeMute.setImageResource(
+                    if (progress == 0) R.drawable.ic_volume_off else R.drawable.ic_volume_up
+                )
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -301,6 +445,32 @@ class AssistiveTouchService : AccessibilityService() {
             .scaleY(1f)
             .setDuration(150L)
             .start()
+    }
+
+    private fun adjustMediaVolume(direction: Int) {
+        try {
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                direction,
+                AudioManager.FLAG_SHOW_UI
+            )
+        } catch (_: SecurityException) {
+            // 忽略特定裝置政策限制
+        }
+    }
+
+    private fun setMediaVolume(level: Int, showSystemUi: Boolean) {
+        try {
+            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val flags = if (showSystemUi) AudioManager.FLAG_SHOW_UI else 0
+            audioManager.setStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                level.coerceIn(0, max),
+                flags
+            )
+        } catch (_: SecurityException) {
+            // 忽略特定裝置政策限制
+        }
     }
 
     private fun dismissFloatingMenu(restoreBall: Boolean) {
@@ -518,6 +688,12 @@ class AssistiveTouchService : AccessibilityService() {
         }
     }
 
+    @SuppressLint("DiscouragedApi", "InternalInsetResource")
+    private fun getSystemDimenPx(name: String, fallbackPx: Int): Int {
+        val resId = resources.getIdentifier(name, "dimen", "android")
+        return if (resId > 0) resources.getDimensionPixelSize(resId) else fallbackPx
+    }
+
     private fun dpToPx(dp: Int): Int {
         return TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
@@ -554,6 +730,7 @@ class AssistiveTouchService : AccessibilityService() {
         private const val KEY_BALL_Y = "ball_y"
 
         private const val BALL_SIZE_DP = 54
+        private const val EDGE_MARGIN_DP = 4
         private const val BALL_ACTIVE_ALPHA = 0.95f
         private const val BALL_IDLE_ALPHA = 0.45f
         private const val IDLE_DIM_DELAY_MS = 2500L
