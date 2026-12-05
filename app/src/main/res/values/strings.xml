@@ -2,10 +2,10 @@
 <resources>
     <string name="app_name">Pixel 輔助觸控</string>
     <string name="accessibility_service_summary">貼邊懸浮球，快速純黑待機、鎖定螢幕與調整音量</string>
-    <string name="accessibility_service_description">顯示僅沿螢幕邊緣移動的半透明懸浮球，點擊可快速開啟「純黑待機」（雙擊螢幕退出）、調整媒體音量，或呼叫系統鎖定螢幕進入休眠。本服務不會讀取螢幕上的任何文字或內容。</string>
+    <string name="accessibility_service_description">顯示可自由拖曳、放開後自動滑順吸附螢幕邊緣的半透明懸浮球，點擊可快速開啟「純黑待機」（雙擊螢幕退出）、調整媒體音量，或呼叫系統鎖定螢幕進入休眠。本服務不會讀取螢幕上的任何文字或內容。</string>
 
     <string name="main_title">Pixel 輔助觸控</string>
-    <string name="main_subtitle">單一無障礙服務實作，免額外懸浮視窗權限。懸浮球強制貼齊螢幕邊緣移動，提供純黑待機、一鍵休眠與音量調整。</string>
+    <string name="main_subtitle">單一無障礙服務實作，免額外懸浮視窗權限。懸浮球可自由拖曳並於放開時滑順吸附螢幕邊緣，提供純黑待機、一鍵休眠與音量調整。</string>
     <string name="status_enabled">無障礙服務狀態：已啟用</string>
     <string name="status_disabled">無障礙服務狀態：尚未啟用</string>
 

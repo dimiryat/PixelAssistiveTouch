@@ -1,6 +1,9 @@
 package com.pixel.assistivetouch
 
 import android.accessibilityservice.AccessibilityService
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -27,6 +30,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.SeekBar
@@ -34,6 +38,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 class AssistiveTouchService : AccessibilityService() {
 
@@ -43,6 +48,7 @@ class AssistiveTouchService : AccessibilityService() {
 
     private var floatingBallView: View? = null
     private var floatingBallParams: WindowManager.LayoutParams? = null
+    private var edgeSnapAnimator: ValueAnimator? = null
 
     private var menuOverlayView: View? = null
     private var blackStandbyView: View? = null
@@ -110,7 +116,7 @@ class AssistiveTouchService : AccessibilityService() {
     }
 
     // -------------------------------------------------------------------------
-    // 1. 半透明圓形懸浮球（強制貼齊螢幕四邊邊緣移動）
+    // 1. 半透明圓形懸浮球（拖曳時可自由移動，放開後滑順吸附至最近螢幕邊緣）
     // -------------------------------------------------------------------------
 
     @SuppressLint("ClickableViewAccessibility")
@@ -152,6 +158,7 @@ class AssistiveTouchService : AccessibilityService() {
             val currentParams = floatingBallParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    cancelEdgeSnapAnimation()
                     cancelIdleDim()
                     v.animate().cancel()
                     v.alpha = BALL_ACTIVE_ALPHA
@@ -171,13 +178,15 @@ class AssistiveTouchService : AccessibilityService() {
                         isDragging = true
                     }
                     if (isDragging) {
-                        // 即時將目標座標投影到最近的螢幕邊緣，強制泡泡僅沿畫面邊緣移動
-                        val targetX = initialX + dx.roundToInt()
-                        val targetY = initialY + dy.roundToInt()
-                        val (snappedX, snappedY) = projectToScreenEdge(targetX, targetY)
-                        if (currentParams.x != snappedX || currentParams.y != snappedY) {
-                            currentParams.x = snappedX
-                            currentParams.y = snappedY
+                        // 拖曳期間允許懸浮球自由移動到螢幕內的任何位置
+                        val (screenWidth, screenHeight) = getScreenSize()
+                        val maxX = (screenWidth - ballSizePx).coerceAtLeast(0)
+                        val maxY = (screenHeight - ballSizePx).coerceAtLeast(0)
+                        val nextX = (initialX + dx.roundToInt()).coerceIn(0, maxX)
+                        val nextY = (initialY + dy.roundToInt()).coerceIn(0, maxY)
+                        if (currentParams.x != nextX || currentParams.y != nextY) {
+                            currentParams.x = nextX
+                            currentParams.y = nextY
                             updateViewLayoutSafely(v, currentParams)
                         }
                     }
@@ -186,8 +195,7 @@ class AssistiveTouchService : AccessibilityService() {
 
                 MotionEvent.ACTION_UP -> {
                     if (isDragging) {
-                        saveBallPosition(currentParams.x, currentParams.y)
-                        scheduleIdleDim()
+                        animateFloatingBallToEdge()
                     } else {
                         v.performClick()
                         showFloatingMenu()
@@ -196,7 +204,11 @@ class AssistiveTouchService : AccessibilityService() {
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
-                    scheduleIdleDim()
+                    if (isDragging) {
+                        animateFloatingBallToEdge()
+                    } else {
+                        scheduleIdleDim()
+                    }
                     true
                 }
 
@@ -263,13 +275,91 @@ class AssistiveTouchService : AccessibilityService() {
         }
     }
 
+    /**
+     * 放開懸浮球後，依移動距離動態計算時長，透過減速緩動曲線滑順滑行至最近的螢幕邊緣。
+     */
+    private fun animateFloatingBallToEdge() {
+        val view = floatingBallView ?: return
+        val params = floatingBallParams ?: return
+
+        cancelEdgeSnapAnimation()
+
+        val startX = params.x
+        val startY = params.y
+        val (targetX, targetY) = projectToScreenEdge(startX, startY)
+        val distancePx = hypot((targetX - startX).toDouble(), (targetY - startY).toDouble())
+
+        if (distancePx < 1.0) {
+            params.x = targetX
+            params.y = targetY
+            updateViewLayoutSafely(view, params)
+            saveBallPosition(targetX, targetY)
+            scheduleIdleDim()
+            return
+        }
+
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val distanceDp = distancePx / density
+        val durationMs = (SNAP_BASE_DURATION_MS + distanceDp * SNAP_MS_PER_DP)
+            .roundToLong()
+            .coerceIn(SNAP_MIN_DURATION_MS, SNAP_MAX_DURATION_MS)
+
+        var wasCanceled = false
+        edgeSnapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = EDGE_SNAP_INTERPOLATOR
+            addUpdateListener { animator ->
+                val currentView = floatingBallView ?: return@addUpdateListener
+                val currentParams = floatingBallParams ?: return@addUpdateListener
+                val fraction = animator.animatedValue as Float
+                val nextX = (startX + (targetX - startX) * fraction).roundToInt()
+                val nextY = (startY + (targetY - startY) * fraction).roundToInt()
+                if (currentParams.x != nextX || currentParams.y != nextY) {
+                    currentParams.x = nextX
+                    currentParams.y = nextY
+                    updateViewLayoutSafely(currentView, currentParams)
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    wasCanceled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (edgeSnapAnimator === animation) {
+                        edgeSnapAnimator = null
+                    }
+                    if (!wasCanceled) {
+                        val currentView = floatingBallView
+                        val currentParams = floatingBallParams
+                        if (currentView != null && currentParams != null) {
+                            currentParams.x = targetX
+                            currentParams.y = targetY
+                            updateViewLayoutSafely(currentView, currentParams)
+                        }
+                        saveBallPosition(targetX, targetY)
+                        scheduleIdleDim()
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    private fun cancelEdgeSnapAnimation() {
+        edgeSnapAnimator?.cancel()
+        edgeSnapAnimator = null
+    }
+
     private fun snapFloatingBallToEdge() {
+        cancelEdgeSnapAnimation()
         val view = floatingBallView ?: return
         val params = floatingBallParams ?: return
         val (snappedX, snappedY) = projectToScreenEdge(params.x, params.y)
         params.x = snappedX
         params.y = snappedY
         updateViewLayoutSafely(view, params)
+        saveBallPosition(snappedX, snappedY)
     }
 
     private fun saveBallPosition(x: Int, y: Int) {
@@ -298,6 +388,7 @@ class AssistiveTouchService : AccessibilityService() {
 
         cancelIdleDim()
         floatingBallView?.visibility = View.GONE
+        snapFloatingBallToEdge()
 
         var syncVolumeUiCallback: (() -> Unit)? = null
 
@@ -496,6 +587,7 @@ class AssistiveTouchService : AccessibilityService() {
 
         cancelIdleDim()
         floatingBallView?.visibility = View.GONE
+        snapFloatingBallToEdge()
 
         val gestureDetector = GestureDetector(
             this,
@@ -636,6 +728,7 @@ class AssistiveTouchService : AccessibilityService() {
     // -------------------------------------------------------------------------
 
     private fun cleanupAllOverlays() {
+        cancelEdgeSnapAnimation()
         cancelIdleDim()
         blackStandbyView?.let { removeViewSafely(it) }
         blackStandbyView = null
@@ -735,6 +828,12 @@ class AssistiveTouchService : AccessibilityService() {
         private const val BALL_IDLE_ALPHA = 0.45f
         private const val IDLE_DIM_DELAY_MS = 2500L
         private const val DIM_ANIMATION_MS = 300L
+
+        private const val SNAP_BASE_DURATION_MS = 140.0
+        private const val SNAP_MS_PER_DP = 0.6
+        private const val SNAP_MIN_DURATION_MS = 180L
+        private const val SNAP_MAX_DURATION_MS = 360L
+        private val EDGE_SNAP_INTERPOLATOR = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
         private const val MENU_SCRIM_COLOR = 0x33000000
         private const val HINT_VISIBLE_DURATION_MS = 1400L
