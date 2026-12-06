@@ -15,10 +15,34 @@ android {
         versionName = "1.0"
     }
 
+    val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+    val storePasswordEnv = System.getenv("SIGNING_STORE_PASSWORD")
+    val keyAliasEnv = System.getenv("SIGNING_KEY_ALIAS")
+    val keyPasswordEnv = System.getenv("SIGNING_KEY_PASSWORD")
+    val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
+        !storePasswordEnv.isNullOrBlank() &&
+        !keyAliasEnv.isNullOrBlank() &&
+        !keyPasswordEnv.isNullOrBlank() &&
+        file(keystorePath).exists()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = storePasswordEnv
+                keyAlias = keyAliasEnv
+                keyPassword = keyPasswordEnv
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
